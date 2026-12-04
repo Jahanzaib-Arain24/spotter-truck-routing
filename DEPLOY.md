@@ -181,3 +181,4 @@ On the **live Netlify URL** (not localhost):
 | Place suggestions never appear | `MAPBOX_TOKEN` missing/invalid on Render | Check the token in Render env vars; the backend logs will say so. |
 | Routes come from "OSRM" quality / fewer routes | Token missing → OSRM fallback is active | Same fix as above. |
 | Build fails on Render | Read the deploy log's first error | Usually a missing env var or a typo in the build command. |
+| Every checkpoint says weather unavailable, heatmap all unknown | Open-Meteo free-endpoint rate limit (limits are per IP, and the Render egress IP is shared with other tenants) | Open the Render service **Logs** and search for "Open-Meteo request failed with status 429" to confirm. The backend retries with backoff on its own, so it often recovers within the hour. If it keeps happening, subscribe to an Open-Meteo plan and set `OPEN_METEO_API_KEY` in the Render env vars; the backend then uses the dedicated customer endpoint. |

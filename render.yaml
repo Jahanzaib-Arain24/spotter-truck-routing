@@ -29,3 +29,8 @@ services:
       # Paste it in the Render dashboard when prompted.
       - key: MAPBOX_TOKEN
         sync: false
+      # Optional: paid Open-Meteo plan key. Only needed if the free
+      # endpoint's per-IP rate limits keep blocking weather data (the
+      # backend logs the upstream status, 429 means rate limited).
+      - key: OPEN_METEO_API_KEY
+        sync: false

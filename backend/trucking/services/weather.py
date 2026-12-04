@@ -11,17 +11,31 @@ silently treated as Low risk.
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import logging
+import time
 
 import requests
+from django.conf import settings
 from django.core.cache import cache
 
+logger = logging.getLogger(__name__)
+
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+CUSTOMER_OPEN_METEO_URL = "https://customer-api.open-meteo.com/v1/forecast"
 HOURLY_VARIABLES = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall"
 BATCH_SIZE = 50  # max locations per Open-Meteo request (Section 6)
 MAX_WORKERS = 5  # parallel chunk fetches (Section 6: 4-6)
 CACHE_TTL_SECONDS = 1800  # 30 minutes (Section 6)
 REQUEST_TIMEOUT_SECONDS = 10
 ROUND_DECIMALS = 3  # cache/dedupe granularity for (lat, lng)
+# Retry policy for a failed chunk fetch. The free endpoint's limits are
+# counted per IP (600/min, 5,000/hour, 10,000/day), and a hosted backend
+# shares its egress IP with many other tenants, so a 429 can arrive even
+# when this app barely calls the API. A 429 therefore gets long waits to
+# let the per-minute window reset; other failures get short waits.
+MAX_ATTEMPTS = 3
+RATE_LIMIT_DELAYS_SECONDS = (20, 40)  # waits before attempts 2 and 3 on HTTP 429
+DEFAULT_DELAYS_SECONDS = (1, 3)  # waits before attempts 2 and 3 otherwise
 
 
 def _location_key(lat: float, lng: float) -> tuple[float, float]:
@@ -68,11 +82,16 @@ def _fetch_chunk(
 ) -> dict[tuple[float, float], dict]:
     """Fetch forecasts for one chunk of locations (single HTTP request).
 
-    Retries once on failure (Section 6). Returns {location_key: series};
+    Retries with backoff on failure and logs every failed attempt with
+    its HTTP status (or the network error), so an upstream outage or a
+    rate limit is visible in the server logs instead of silently turning
+    into `weather_unavailable` points. Returns {location_key: series};
     an empty dict means the whole chunk failed and its points must be
     marked weather_unavailable by the caller. With `forecast_hours` set,
     the request asks Open-Meteo for exactly that many forecast hours
     (used by the heatmap grid, Section 9) instead of the 7-day horizon.
+    When OPEN_METEO_API_KEY is configured (paid plan), the dedicated
+    customer endpoint is used and the key is sent as `apikey`.
     """
     params = {
         "latitude": ",".join(str(lat) for lat, _ in locations),
@@ -86,18 +105,48 @@ def _fetch_chunk(
         params["forecast_hours"] = forecast_hours
     else:
         params["forecast_days"] = 7
-    for _attempt in range(2):  # initial try + one retry
+    api_key = getattr(settings, "OPEN_METEO_API_KEY", "")
+    if api_key:
+        url = CUSTOMER_OPEN_METEO_URL
+        params["apikey"] = api_key
+    else:
+        url = OPEN_METEO_URL
+    for attempt in range(MAX_ATTEMPTS):
         try:
             response = requests.get(
-                OPEN_METEO_URL, params=params, timeout=REQUEST_TIMEOUT_SECONDS
+                url, params=params, timeout=REQUEST_TIMEOUT_SECONDS
             )
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            logger.warning(
+                "Open-Meteo request failed (attempt %s/%s) for %s locations: %s",
+                attempt + 1, MAX_ATTEMPTS, len(locations), exc,
+            )
+            if attempt + 1 < MAX_ATTEMPTS:
+                time.sleep(DEFAULT_DELAYS_SECONDS[attempt])
             continue
         if response.status_code != 200:
+            logger.warning(
+                "Open-Meteo request failed with status %s (attempt %s/%s) "
+                "for %s locations: %s",
+                response.status_code, attempt + 1, MAX_ATTEMPTS,
+                len(locations), response.text[:200],
+            )
+            if attempt + 1 < MAX_ATTEMPTS:
+                delays = (
+                    RATE_LIMIT_DELAYS_SECONDS
+                    if response.status_code == 429
+                    else DEFAULT_DELAYS_SECONDS
+                )
+                time.sleep(delays[attempt])
             continue
         payload = response.json()
         items = payload if isinstance(payload, list) else [payload]
         if len(items) != len(locations):
+            logger.warning(
+                "Open-Meteo returned %s locations for %s requested; "
+                "treating the chunk as failed.",
+                len(items), len(locations),
+            )
             return {}
         series_by_key = {}
         for key, item in zip(locations, items):
@@ -105,7 +154,13 @@ def _fetch_chunk(
             if series is not None:
                 series_by_key[key] = series
         return series_by_key
+    logger.error(
+        "Open-Meteo chunk of %s locations failed after %s attempts; "
+        "its points will be marked weather_unavailable.",
+        len(locations), MAX_ATTEMPTS,
+    )
     return {}
+
 
 
 def _cache_key(key: tuple[float, float], forecast_hours: int | None) -> str:

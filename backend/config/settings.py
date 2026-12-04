@@ -95,6 +95,12 @@ REST_FRAMEWORK = {
 # frontend (SPOTTER_BUILD_GUIDE.md, Section 3).
 MAPBOX_TOKEN = os.environ.get("MAPBOX_TOKEN", "")
 
+# Optional Open-Meteo customer API key (paid plan). When set, the weather
+# service uses the dedicated customer endpoint with this key instead of
+# the free endpoint, whose rate limits are counted per IP address and are
+# therefore shared with every other tenant on the host's egress IP.
+OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
+
 # App logs go to the console (Render captures stdout). The trucking
 # services log one per-stage timing line per analysis at INFO (Phase 9).
 LOGGING = {

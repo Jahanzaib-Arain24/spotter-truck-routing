@@ -174,3 +174,31 @@ def test_failure_marks_weather_unavailable() -> None:
     assert result["wind_mph"] is None
     assert result["rain_in_hr"] is None
     assert result["forecast_time"] is None
+
+
+@responses.activate
+def test_rate_limit_retries_with_backoff_and_recovers(monkeypatch) -> None:
+    """A 429 is retried after a wait, and the retry's data is used."""
+    monkeypatch.setattr(weather, "RATE_LIMIT_DELAYS_SECONDS", (0, 0))
+    monkeypatch.setattr(weather, "DEFAULT_DELAYS_SECONDS", (0, 0))
+    responses.add(responses.GET, FORECAST_URL, json={"error": True}, status=429)
+    responses.add(responses.GET, FORECAST_URL, json=location_json(), status=200)
+    (result,) = weather.get_weather([point(41.88, -87.63, eta(6))])
+    assert result["weather_unavailable"] is False
+    assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_customer_endpoint_and_key_used_when_configured(monkeypatch) -> None:
+    """With OPEN_METEO_API_KEY set, requests use the customer endpoint."""
+    from django.conf import settings as django_settings
+
+    monkeypatch.setattr(
+        django_settings, "OPEN_METEO_API_KEY", "test-key", raising=False
+    )
+    customer_url = "https://customer-api.open-meteo.com/v1/forecast"
+    responses.add(responses.GET, customer_url, json=location_json(), status=200)
+    (result,) = weather.get_weather([point(41.88, -87.63, eta(6))])
+    assert result["weather_unavailable"] is False
+    query = parse_qs(urlparse(responses.calls[0].request.url).query)
+    assert query["apikey"] == ["test-key"]
