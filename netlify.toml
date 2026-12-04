@@ -1,0 +1,10 @@
+# Netlify config for the React frontend (guide Sections 3 and 13).
+# One value cannot live here: VITE_API_BASE_URL must point at the deployed
+# Render backend, e.g. https://spotter-truck-routing-api.onrender.com
+# Set it in the Netlify dashboard (Site settings -> Environment variables)
+# BEFORE the first deploy, or the site will call http://localhost:8000.
+# See DEPLOY.md for the full step-by-step.
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = "dist"

@@ -1,0 +1,17 @@
+# Python
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+db.sqlite3
+staticfiles/
+
+# Environment
+.env
+
+# Node / frontend
+node_modules/
+dist/
+
+# OS / editors
+.DS_Store
