@@ -43,7 +43,7 @@ Django 5 + DRF (thin views in trucking/api, logic in trucking/services)
   ├── routing.py    Mapbox Directions (primary) / OSRM demo (fallback)
   ├── geocoding.py  Mapbox Geocoding, US only
   ├── sampling.py   checkpoints + ETA + owned miles (pure functions)
-  ├── weather.py    Open-Meteo: batched, parallel, cached forecasts
+  ├── weather.py    Open-Meteo forecasts (batched, parallel, cached) + NWS fallback
   ├── risk.py       the risk engine (pure functions)
   ├── recommend.py  route metrics + ranking (pure functions)
   ├── heatmap.py    corridor points + per-hour risk grid
@@ -176,8 +176,23 @@ card shows its delta against the fastest route.
 | **Mapbox Directions API v5** | Routes (primary) | Reliable alternatives (up to 3 routes), full geometry, and per-segment distance/duration annotations, which make the ETA sampling accurate. Token stays in the backend env var `MAPBOX_TOKEN` only. |
 | **OSRM demo server** | Routes (fallback) | Same provider interface; used automatically when no Mapbox token is configured. Free, no key — but best-effort only, no uptime guarantee. |
 | **Mapbox Geocoding API** | Place search | Autocomplete suggestions restricted to the US (A9), same token as Directions. |
-| **Open-Meteo Forecast API** | Weather | Free, no API key, hourly wind/rain/snow directly in mph and inches per hour, and many coordinates per request — ideal for checkpoint batching and the 49-hour heatmap grid. |
+| **Open-Meteo Forecast API** | Weather (primary) | Free, no API key, hourly wind/rain/snow directly in mph and inches per hour, and many coordinates per request — ideal for checkpoint batching and the 49-hour heatmap grid. |
+| **US National Weather Service (api.weather.gov)** | Weather (fallback) | Free, no API key, no daily quota, US coverage. Serves any point Open-Meteo cannot, so a rate-limited primary never leaves the app without weather. |
 | **OpenStreetMap tiles** | Basemap | Free Leaflet basemap with attribution. |
+
+**Why a weather fallback?** The Open-Meteo free tier counts its daily
+limit per IP address, and a hosted backend shares its egress IP with
+many other tenants — in production the quota was observed exhausted by
+other people's traffic (HTTP 429, "Daily API request limit exceeded")
+while this app had made only a few hundred calls. Any checkpoint or
+heatmap point Open-Meteo cannot serve is therefore fetched from the
+National Weather Service instead (grid data converted to the same
+mph / inches-per-hour series; an hour with snowfall counts as snow,
+otherwise precipitation counts as rain). Open-Meteo stays the primary
+source on every fresh request, so the app returns to it automatically
+when its daily quota resets. Points outside US coverage that both
+providers miss are still reported as `weather_unavailable`, never as
+calm weather.
 
 **Why not OpenRouteService for routes?** Its public API only allows
 alternative routes for trips under ~100 km, which is useless for

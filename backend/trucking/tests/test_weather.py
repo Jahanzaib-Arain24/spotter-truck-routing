@@ -202,3 +202,144 @@ def test_customer_endpoint_and_key_used_when_configured(monkeypatch) -> None:
     assert result["weather_unavailable"] is False
     query = parse_qs(urlparse(responses.calls[0].request.url).query)
     assert query["apikey"] == ["test-key"]
+
+
+# --- NWS fallback (api.weather.gov) -------------------------------------
+# When Open-Meteo cannot serve a point at all (e.g. its per-IP daily
+# quota is exhausted on a shared host), the point is retried against the
+# US National Weather Service. Open-Meteo stays primary: the fallback
+# must stay silent whenever the primary answers.
+
+NWS_POINTS_URL = "https://api.weather.gov/points/41.8800,-87.6300"
+NWS_GRID_URL = "https://api.weather.gov/gridpoints/LOT/76,73"
+
+
+def fail_open_meteo(monkeypatch) -> None:
+    """Make every Open-Meteo attempt fail fast (no backoff sleeps)."""
+    monkeypatch.setattr(weather, "RATE_LIMIT_DELAYS_SECONDS", (0, 0))
+    monkeypatch.setattr(weather, "DEFAULT_DELAYS_SECONDS", (0, 0))
+    responses.add_callback(
+        responses.GET, FORECAST_URL, lambda request: (500, {}, "{}")
+    )
+
+
+def nws_grid_json(
+    hours: int = 72,
+    wind_kmh: float = 16.0934,
+    gust_kmh: float = 32.1869,
+    qpf_mm: float = 0.0,
+    snow_mm: float = 0.0,
+    snow_hours: tuple = (),
+) -> dict:
+    """Build one NWS grid-data payload with constant hourly values.
+
+    Defaults convert to exactly 10 mph wind and 20 mph gusts. Snowfall
+    is only emitted for `snow_hours` (hour indexes from START).
+    """
+
+    def values(value: float, only_hours: set | None = None) -> list:
+        """Hourly validTime/value entries, optionally for given hours."""
+        entries = []
+        for i in range(hours):
+            if only_hours is not None and i not in only_hours:
+                continue
+            start = (START + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+            entries.append({"validTime": f"{start}/PT1H", "value": value})
+        return entries
+
+    return {
+        "properties": {
+            "windSpeed": {"uom": "wmoUnit:km_h-1", "values": values(wind_kmh)},
+            "windGust": {"uom": "wmoUnit:km_h-1", "values": values(gust_kmh)},
+            "quantitativePrecipitation": {
+                "uom": "wmoUnit:mm",
+                "values": values(qpf_mm),
+            },
+            "snowfallAmount": {
+                "uom": "wmoUnit:mm",
+                "values": values(snow_mm, only_hours=set(snow_hours)),
+            },
+        }
+    }
+
+
+def mock_nws(monkeypatch, grid: dict | None, points_status: int = 200) -> None:
+    """Pin the clock to START and register the NWS endpoints."""
+    monkeypatch.setattr(weather, "_utcnow", lambda: START)
+    body = (
+        {"properties": {"forecastGridData": NWS_GRID_URL}}
+        if points_status == 200
+        else {}
+    )
+    responses.add(responses.GET, NWS_POINTS_URL, json=body, status=points_status)
+    if grid is not None:
+        responses.add(responses.GET, NWS_GRID_URL, json=grid, status=200)
+
+
+@responses.activate
+def test_nws_fallback_supplies_weather_when_open_meteo_fails(monkeypatch) -> None:
+    """Open-Meteo down -> NWS values, converted from km/h and mm."""
+    fail_open_meteo(monkeypatch)
+    mock_nws(monkeypatch, nws_grid_json(qpf_mm=2.54))
+    (result,) = weather.get_weather([point(41.88, -87.63, eta(14))])
+    assert result["weather_unavailable"] is False
+    assert result["wind_mph"] == pytest.approx(10.0, abs=0.01)
+    assert result["gust_mph"] == pytest.approx(20.0, abs=0.01)
+    assert result["rain_in_hr"] == pytest.approx(0.1)
+    assert result["snow_in_hr"] == 0.0
+    assert result["forecast_time"].startswith("2026-12-06T14:00")
+
+
+@responses.activate
+def test_nws_snow_hour_counts_as_snow_not_rain(monkeypatch) -> None:
+    """An hour with snowfall reports snow; its QPF is not double-counted."""
+    fail_open_meteo(monkeypatch)
+    mock_nws(monkeypatch, nws_grid_json(qpf_mm=2.54, snow_mm=12.7, snow_hours=(14,)))
+    snowy, rainy = weather.get_weather(
+        [point(41.88, -87.63, eta(14)), point(41.88, -87.63, eta(13))]
+    )
+    assert snowy["snow_in_hr"] == pytest.approx(0.5)
+    assert snowy["rain_in_hr"] == 0.0
+    assert rainy["rain_in_hr"] == pytest.approx(0.1)
+    assert rainy["snow_in_hr"] == 0.0
+
+
+@responses.activate
+def test_nws_outside_coverage_stays_unavailable(monkeypatch) -> None:
+    """A point outside the US (NWS 404) stays weather_unavailable."""
+    fail_open_meteo(monkeypatch)
+    mock_nws(monkeypatch, None, points_status=404)
+    (result,) = weather.get_weather([point(41.88, -87.63, eta(14))])
+    assert result["weather_unavailable"] is True
+    assert result["wind_mph"] is None
+
+
+@responses.activate
+def test_nws_not_called_when_open_meteo_answers() -> None:
+    """The fallback stays silent while the primary source is healthy."""
+    responses.add(responses.GET, FORECAST_URL, json=location_json(), status=200)
+    responses.add(
+        responses.GET,
+        NWS_POINTS_URL,
+        json={"properties": {"forecastGridData": NWS_GRID_URL}},
+        status=200,
+    )
+    (result,) = weather.get_weather([point(41.88, -87.63, eta(6))])
+    assert result["weather_unavailable"] is False
+    assert not any(
+        "api.weather.gov" in call.request.url for call in responses.calls
+    )
+
+
+@responses.activate
+def test_forecast_grid_falls_back_to_nws(monkeypatch) -> None:
+    """The heatmap grid is also served by the fallback (49 hours)."""
+    fail_open_meteo(monkeypatch)
+    mock_nws(monkeypatch, nws_grid_json())
+    start_time, grid = weather.get_forecast_grid(
+        [{"lat": 41.88, "lng": -87.63}], hours=49
+    )
+    assert start_time.startswith("2026-12-06T00:00")
+    assert grid[0] is not None
+    assert len(grid[0]["wind"]) == 49
+    assert grid[0]["wind"][14] == pytest.approx(10.0, abs=0.01)
