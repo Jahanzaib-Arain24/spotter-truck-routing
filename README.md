@@ -9,8 +9,8 @@ checkpoint with a fixed risk/load rule set, and recommends the safest route
 on an interactive map — with a weather heatmap along the whole trip
 corridor and a 0–48 hour forecast slider.
 
-- **Live app:** <!-- TODO: paste the Netlify URL here after deploying, e.g. https://spotter-truck-routing.netlify.app -->
-- **API health check:** <!-- TODO: paste the Render URL + /api/health/ here after deploying -->
+- **Live app:** https://spotter-truck-routing.netlify.app
+- **API health check:** https://spotter-truck-routing-api-rzvb.onrender.com/api/health/
 - **Walkthrough (Loom, 5–10 min):** <!-- TODO: paste the Loom link here after recording -->
 
 ## Screenshot
