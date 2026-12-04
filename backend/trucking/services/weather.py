@@ -62,6 +62,9 @@ NWS_USER_AGENT = (
 )
 NWS_MAX_ATTEMPTS = 2
 NWS_DELAY_SECONDS = 1
+NWS_MAX_WORKERS = 12  # the fallback fetches per point (2 calls each), so
+# it gets more parallel workers than the batched Open-Meteo pass; this
+# roughly halves the wait on days the primary source is rate-limited
 NWS_MAX_HOURS = 168  # one week of hourly buckets, matching the 7-day horizon
 KMH_TO_MPH = 0.621371
 MS_TO_MPH = 2.23694
@@ -423,7 +426,7 @@ def _load_series(
                     )
         still_missing = [key for key in missing if key not in series_by_key]
         if still_missing:
-            with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            with ThreadPoolExecutor(max_workers=NWS_MAX_WORKERS) as pool:
                 for key, series in zip(
                     still_missing, pool.map(_fetch_nws_series, still_missing)
                 ):
